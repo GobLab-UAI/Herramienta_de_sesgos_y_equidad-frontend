@@ -148,46 +148,82 @@ export async function submitFeedback(payload: FeedbackPayload): Promise<boolean>
   }
 }
 
-export interface SatisfactionPayload {
-  satisfaction: number;   // 1..5 (satisfacción general)
-  ease: number;           // 1..5 (facilidad de uso)
-  usefulness: number;     // 1..5 (utilidad)
-  comment?: string;       // comentario opcional
+/** Respuestas de la encuesta común (escala 1 a 7, como EIA y FT). */
+export interface SurveyAnswers {
+  p2: number; // facilidad de uso
+  p3: number; // orientación paso a paso
+  p4: number; // facilita la discusión con perfiles no técnicos
+  p5: number; // adecuación de métricas y EDA
+  p6: number; // claridad del lenguaje
+  p7: number; // claridad de conclusiones / métrica recomendada
+  p8: "Sí" | "No"; // recomendaría
+  p10?: string; // comentario opcional
 }
 
+const n7 = (v: number) => (Number.isInteger(v) && v >= 1 && v <= 7 ? v : null);
+
 /**
- * Registra una respuesta de la encuesta de satisfacción en Supabase.
- * Usa la tabla compartida `tool_feedback` (mismo esquema que las demás
- * herramientas del GobLab): la encuesta se guarda como texto en `description`
- * con feedback_type "Comentario general" y pantalla "encuesta".
- * Falla en silencio para no bloquear el flujo del usuario.
+ * Registra la encuesta en la tabla compartida `tool_survey` (una columna por
+ * pregunta, mismo esquema que EIA y FT), para que MSE entre al panel de
+ * feedback y a los KPIs. El correo solo se guarda si la persona dio su
+ * consentimiento en la portada. Si la inserción falla, cae a `tool_feedback`
+ * como texto para no perder la respuesta. Falla en silencio para no bloquear
+ * la descarga del PDF.
  */
-export async function submitSatisfactionSurvey(payload: SatisfactionPayload): Promise<boolean> {
+export async function submitSatisfactionSurvey(a: SurveyAnswers): Promise<boolean> {
   gtag("event", "satisfaction_survey", {
     tool_name: TOOL_NAME,
-    satisfaction: payload.satisfaction,
-    ease: payload.ease,
-    usefulness: payload.usefulness,
+    facilidad_uso: a.p2,
+    recomendaria: a.p8,
   });
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return false;
 
+  const headers = {
+    "Content-Type": "application/json",
+    "apikey": SUPABASE_ANON_KEY,
+    "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+    "Prefer": "return=minimal",
+  };
+
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/tool_survey`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        tool: TOOL_NAME,
+        email: consentedEmail || null,
+        progreso: 100,
+        p2_facilidad_uso: n7(a.p2),
+        p3_orientacion: n7(a.p3),
+        p4_participacion: n7(a.p4),
+        p5_adecuacion: n7(a.p5),
+        p6_lenguaje: n7(a.p6),
+        p7_recomendaciones: n7(a.p7),
+        p8_recomendaria: a.p8,
+        p10_comentario: a.p10?.trim() || null,
+      }),
+    });
+    if (res.status === 201) return true;
+  } catch {
+    // sigue al respaldo
+  }
+
   const description = [
-    "ENCUESTA DE SATISFACCIÓN",
-    `Satisfacción general: ${payload.satisfaction}/5`,
-    `Facilidad de uso: ${payload.ease}/5`,
-    `Utilidad para el análisis: ${payload.usefulness}/5`,
-    `Comentario: ${payload.comment?.trim() || "-"}`,
+    "ENCUESTA DE SATISFACCIÓN (escala 1-7)",
+    `Facilidad de uso: ${a.p2}`,
+    `Orientación: ${a.p3}`,
+    `Discusión con perfiles no técnicos: ${a.p4}`,
+    `Adecuación de métricas: ${a.p5}`,
+    `Lenguaje: ${a.p6}`,
+    `Claridad de conclusiones: ${a.p7}`,
+    `Recomendaría: ${a.p8}`,
+    `Comentario: ${a.p10?.trim() || "-"}`,
   ].join("\n");
 
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/tool_feedback`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "apikey": SUPABASE_ANON_KEY,
-        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
-        "Prefer": "return=minimal",
-      },
+      headers,
       body: JSON.stringify({
         tool: TOOL_NAME,
         feedback_type: "Comentario general",
